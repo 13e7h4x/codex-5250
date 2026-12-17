@@ -19,6 +19,8 @@ import threading
 import time
 import unicodedata
 
+from menu_pointer import MenuPointer
+
 
 MAX_DRAFT = 262144
 MAX_TRANSCRIPT = 2 * 1024 * 1024
@@ -308,11 +310,56 @@ class Rpc:
         self.process.stdout.close()
 
 
+@dataclass
+class Menu:
+    command: str
+    choices: list = field(default_factory=list)
+    index: int = 0
+    digits: str = ''
+    page_size: int = 20
+    deadline: float = field(default_factory=lambda: time.monotonic() + 15)
+
+    @property
+    def first(self):
+        return self.index // self.page_size * self.page_size
+
+    def move(self, key):
+        last = len(self.choices) - 1
+        steps = {'UP': -1, 'DOWN': 1, 'PAGEUP': -self.page_size, 'PAGEDOWN': self.page_size}
+        if key in steps or key in ('HOME', 'END'):
+            self.digits = ''
+            target = {'HOME': 0, 'END': last}.get(key, self.index + steps.get(key, 0))
+            self.index = max(0, min(last, target))
+        elif key in ('BACKSPACE', '\x08', '\x7f'):
+            self.digits = self.digits[:-1]
+        elif len(key) == 1 and key in '0123456789':
+            self.digits = (self.digits + key)[:6]
+        if self.digits and 1 <= int(self.digits) <= len(self.choices):
+            self.index = int(self.digits) - 1
+
+    def render(self, rows):
+        self.page_size = max(1, rows - 2)
+        if not self.choices:
+            return [self.command + '  Loading choices...  Esc cancels'], ''
+        title = f'{self.command}   {self.index + 1}/{len(self.choices)}'
+        hint = 'Up/Down or number + Enter | PgUp/PgDn | Esc cancel'
+        lines = [title, hint] if rows >= 3 else []
+        for i in range(self.first, min(self.first + self.page_size, len(self.choices))):
+            label = self.choices[i][1]
+            lines.append((' > ' if i == self.index else '   ') + f'{i + 1}. {label}')
+        prompt = 'Choice: ' + self.digits
+        if self.digits and not 1 <= int(self.digits) <= len(self.choices):
+            prompt += '   Out of range'
+        return lines, prompt
+
+
 class Client:
     def __init__(self, rpc, cwd=None):
         self.rpc = rpc
         self.cwd = str(Path(cwd or os.getcwd()).resolve())
         self.model = 'connecting'
+        self.effort = None
+        self.menu = None
         self.thread = None
         self.turn = None
         self.busy = False
@@ -330,6 +377,8 @@ class Client:
         self.saved_editor = None
         self.answered = {}
         self.question_index = 0
+        self.targets = {}
+        self.follow_option = False
         self.bells = 0
         self.completed = deque(maxlen=100)
         self.running = True
@@ -372,7 +421,11 @@ class Client:
     def event(self, message):
         if 'method' not in message:
             method, context = self.rpc.pending.pop(message.get('id'), ('', None))
+            if method == 'model/list' and self.menu is not context:
+                return  # Cancelled picker, possibly followed by another one.
             if 'error' in message:
+                if method == 'model/list':
+                    self.menu = None
                 self.append('Backend error: ' + str(message['error'].get('message', 'Request failed')))
                 if method in ('turn/start', 'thread/start', 'initialize'):
                     self.busy = False
@@ -394,17 +447,15 @@ class Client:
                 if turn.get('id') not in self.completed:
                     self.turn = turn.get('id', self.turn)
             elif method == 'model/list':
-                self.append('Available models:\n' + '\n'.join(
-                    m['model'] + (' (default)' if m.get('isDefault') else '')
-                    for m in result.get('data', []) if not m.get('hidden')) +
-                    '\nUse /model MODEL-ID. /effort sets reasoning effort.')
+                self.load_choices(result)
             return
         method, p = message['method'], message.get('params', {})
         if method == '_disconnected':
+            self.menu = None
             self.state = 'OFFLINE'
             self.busy = False
             self.requests.clear()
-            self.append('Codex backend disconnected. /quit, then F14 to restart.')
+            self.append('Codex backend disconnected. /quit, then run codex to restart.')
             return
         if p.get('threadId') and p['threadId'] != self.thread:
             return
@@ -417,6 +468,7 @@ class Client:
                             '. It was not approved; use the native Codex client for this feature.')
                 return
             if not self.requests:
+                self.menu = None
                 self.saved_editor = self.editor
                 self.editor = Editor()
             self.requests.append(message)
@@ -485,6 +537,7 @@ class Client:
         was_first = bool(self.requests) and self.requests[0]['id'] == request_id
         self.requests = deque(r for r in self.requests if r['id'] != request_id)
         if was_first:
+            self.follow_option = False
             self.editor.clear()
             self.answered = {}
             self.question_index = 0
@@ -494,6 +547,78 @@ class Client:
             self.saved_editor = None
             self.state = 'WORKING' if self.busy else 'IDLE'
         self.revision += 1
+
+    def open_menu(self, command):
+        if self.busy or not self.thread or self.state in ('CONNECTING', 'OFFLINE'):
+            self.append('Wait until Codex is idle before opening a menu.')
+            return
+        self.menu = Menu(command)
+        if command == '/':
+            self.menu.choices = [('/model', '/model   Choose a model'),
+                                 ('/effort', '/effort  Choose reasoning effort'),
+                                 ('/help', '/help    Show keyboard shortcuts')]
+        else:
+            self.rpc.request('model/list', {'limit': 100}, self.menu)
+
+    def load_choices(self, result):
+        menu = self.menu
+        models = result.get('data', [])
+        if menu.command == '/model':
+            current = self.model
+            for m in models:
+                if not m.get('hidden') and m.get('model'):
+                    name = m['model']
+                    label = name + (' (default)' if m.get('isDefault') else '')
+                    menu.choices.append((name, label))
+        else:
+            model = next((m for m in models if self.model in (m.get('model'), m.get('id'))), {})
+            current = self.effort or model.get('defaultReasoningEffort')
+            for entry in model.get('supportedReasoningEfforts') or []:
+                level = entry['reasoningEffort']
+                label = level + (' (default)' if level == model.get('defaultReasoningEffort') else '')
+                menu.choices.append((level, label + '  ' + (entry.get('description') or '')))
+        if not menu.choices:
+            self.menu = None
+            self.append('No choices reported. Type ' + menu.command + ' VALUE directly.')
+            return
+        for i, (value, label) in enumerate(menu.choices):
+            if value == current:
+                menu.index = i
+                menu.choices[i] = (value, label + ' (current)')
+                break
+
+    def menu_key(self, key):
+        menu = self.menu
+        if key in ('ESC', '\x03'):
+            self.menu = None
+        elif menu.choices:
+            if key != 'ENTER':
+                menu.move(key)
+                return
+            if menu.digits and not 1 <= int(menu.digits) <= len(menu.choices):
+                return
+            value = menu.choices[menu.index][0]
+            self.menu = None
+            if menu.command == '/':
+                if value == '/help':
+                    self.show_help()
+                else:
+                    self.open_menu(value)
+            else:
+                self.set_choice(menu.command, value)
+
+    def set_choice(self, command, value):
+        if self.busy or not value:
+            self.append('Choose a nonempty value while Codex is idle.')
+            return
+        if command == '/model':
+            if value != self.model:
+                self.effort = None  # The new model can have different supported levels.
+            self.model = value
+            self.append('Model for next prompt: ' + value)
+        else:
+            self.effort = value
+            self.append('Reasoning effort for next prompt: ' + value)
 
     def question(self):
         if self.requests and self.requests[0]['method'] == 'item/tool/requestUserInput':
@@ -525,7 +650,84 @@ class Client:
             text += block or 'File-change details have not arrived. Use /deny if unsure.'
         return text + '\n\nPageUp/PageDown scroll the request.\nType /approve or /deny, then Enter. No persistent grants.'
 
+    def question_options(self):
+        q = self.question()
+        return (q.get('options') or []) if q and not q.get('isSecret') else []
+
+    def question_number(self):
+        text = self.editor.text
+        if len(text) <= 6 and text.isascii() and text.isdecimal():
+            if 1 <= int(text) <= len(self.question_options()):
+                return int(text)
+        return 0
+
+    def pick_answer(self, number):
+        if self.editor.text and not self.question_number():
+            return  # Preserve a typed free-form answer.
+        self.editor.clear()
+        self.editor.insert(str(number))
+        self.follow_option = True
+
+    def question_lines(self, rows, width):
+        selected = self.question_number()
+        lines = []
+        def add(text, number=0):
+            for line in text.split('\n'):
+                for part in textwrap.wrap(visible(line), width) or ['']:
+                    lines.append((part, number))
+        add(self.question().get('question', ''))
+        add('Click, Up/Down or number, then Enter. Or type a reply.')
+        for number, option in enumerate(self.question_options(), 1):
+            prefix = '> ' if number == selected else '  '
+            desc = option.get('description') or ''
+            add(prefix + str(number) + '. ' + option['label'] + (' - ' + desc if desc else ''), number)
+        size = max(1, rows - 1)
+        if self.follow_option and selected:
+            pos = next(i for i, (_, n) in enumerate(lines) if n == selected)
+            if not self.scroll <= pos < self.scroll + size:
+                self.scroll = pos
+        self.follow_option = False
+        self.scroll = min(self.scroll, max(0, len(lines) - size))
+        shown = ['CODEX QUESTION'] if rows > 1 else []
+        for part, number in lines[self.scroll:self.scroll + size]:
+            if number:
+                self.targets[len(shown)] = number
+            shown.append(part)
+        return shown
+
+    def click(self, position):
+        row, col = divmod(position, 80)
+        if row == 0 and 70 <= col < 80 and self.targets:
+            if self.menu or self.question_number():
+                self.submit()
+            return
+        number = self.targets.get(row)
+        if not number:
+            return
+        if self.menu and number <= len(self.menu.choices):
+            self.menu.index = number - 1
+            self.menu.digits = str(number)
+        elif number <= len(self.question_options()):
+            self.pick_answer(number)
+
+    def show_help(self):
+        self.append('Enter: send | Left/Right/Home/End: edit | Up/Down: prompt history\n'
+                    'F5/F6 or PageUp/PageDown: output scroll | Ctrl+C: interrupt/clear\n'
+                    'F13-F24: Bash screens | Keypad Tab: toggle text selection\n'
+                    'Ctrl+Shift+A/C/X: select all/copy/cut input | Shift+arrows: select\n'
+                    'Ctrl+Shift+V: clipboard paste | Shift+Insert: primary paste\n'
+                    'Ctrl+W/K/U/Y: kill/yank | Ctrl+_: undo | Ctrl+L or Clear: clear view\n'
+                    '/ or /model or /effort: open menu | /model ID | /effort VALUE\n'
+                    'Click, Up/Down or number to select. Enter confirms. Esc cancels menus.\n'
+                    '/new [directory]: new private thread | /quit: close when idle\n'
+                    'Bracketed multi-line paste stays in one input row. Enter sends it.\n'
+                    'This compact client supports text, command/file approvals and questions.\n'
+                    'Other native slash commands, rich attachments and MCP dialogs are not implemented.')
+
     def submit(self):
+        if self.menu:
+            self.menu_key('ENTER')
+            return
         text = self.editor.text
         if self.requests:
             request = self.requests[0]
@@ -533,8 +735,10 @@ class Client:
             if q:
                 answer = text
                 options = q.get('options') or []
-                if text.isdigit() and 1 <= int(text) <= len(options):
-                    answer = options[int(text) - 1]['label']
+                choice = self.question_number()
+                if choice:
+                    answer = options[choice - 1]['label']
+                self.follow_option = False
                 self.answered[q['id']] = {'answers': [answer]}
                 self.question_index += 1
                 self.editor.clear()
@@ -552,17 +756,7 @@ class Client:
         if not text.strip():
             return
         if text in ('?', '/help'):
-            self.append('Enter: send | Left/Right/Home/End: edit | Up/Down: prompt history\n'
-                        'F5/F6 or PageUp/PageDown: output scroll | Ctrl+C: interrupt/clear\n'
-                        'F13: Bash | F14: Codex | F15: select/copy | F16: paste\n'
-                        'Ctrl+Shift+A/C/X: select all/copy/cut input; Shift+arrows select\n'
-                        'Ctrl+Shift+V: clipboard paste | Shift+Insert: primary paste\n'
-                        'Ctrl+W/K/U/Y: kill/yank | Ctrl+_: undo | Ctrl+L or Clear: clear view\n'
-                        '/model: list models | /model ID: choose | /effort VALUE\n'
-                        '/new [directory]: new private thread | /quit: close when idle\n'
-                        'Bracketed multi-line paste stays in one input row; Enter sends it.\n'
-                        'This compact client supports text, command/file approvals and questions.\n'
-                        'Other native slash commands, rich attachments and MCP dialogs are not implemented.')
+            self.show_help()
             self.editor.clear()
             self.scroll = 0
             return
@@ -572,17 +766,11 @@ class Client:
             else:
                 self.running = False
             return
-        if text == '/model':
-            self.rpc.request('model/list', {'limit': 100})
-        elif text.startswith('/model '):
-            if self.busy:
-                self.append('Wait for the current turn before selecting a model.')
-                return
-            self.model = text[7:].strip()
-            self.append('Model for next prompt: ' + self.model)
-        elif text.startswith('/effort '):
-            self.effort = text[8:].strip()
-            self.append('Reasoning effort for next prompt: ' + self.effort)
+        if text in ('/', '/model', '/effort'):
+            self.open_menu(text)
+        elif text.startswith(('/model ', '/effort ')):
+            command, value = text.split(' ', 1)
+            self.set_choice(command, value.strip())
         elif text == '/new' or text.startswith('/new '):
             self.new_thread(text[5:].strip() or None)
         elif text.startswith('/'):
@@ -608,6 +796,18 @@ class Client:
         self.scroll = 0
 
     def key(self, kind, value):
+        if self.menu:
+            if kind == 'key':
+                self.menu_key(value)
+            return
+        if kind == 'key' and value in ('UP', 'DOWN') and self.question_options():
+            count = len(self.question_options())
+            current = self.question_number()
+            if current or not self.editor.text:
+                step = 1 if value == 'DOWN' else -1
+                index = current + step if current else (1 if step == 1 else count)
+                self.pick_answer(max(1, min(count, index)))
+            return
         if kind == 'paste':
             self.editor.insert(value)
             return
@@ -681,9 +881,7 @@ class Client:
         else: self.clipboard = text
         self.tmux('load-buffer', '-b', name, '-', data=text.encode())
 
-    def frame(self, height, width):
-        height, width = max(3, height), max(4, width)
-        rows = height - 2
+    def transcript(self, rows, width):
         cache_key = (self.revision, width, bool(self.requests), self.question_index)
         if self._cache is None or self._cache[0] != cache_key:
             content = [self.modal_text()] if self.requests else list(self.blocks.values())
@@ -700,11 +898,34 @@ class Client:
         else:
             end = len(lines) - self.scroll
             shown = lines[max(0, end - rows):end]
-        output = [row.ljust(width)[:width] for row in shown]
-        output += [' ' * width] * (rows - len(output))
+        return shown
+
+    def frame(self, height, width):
+        height, width = max(3, height), max(4, width)
+        rows = height - 2
+        self.targets = {}
+        if self.menu and not self.menu.choices and time.monotonic() >= self.menu.deadline:
+            self.menu = None
+            self.append('Choice list timed out. Retry or enter the value directly.')
         secret = bool(self.question() and self.question().get('isSecret'))
         input_row, cursor = self.editor.row(width, secret)
         state = 'INPUT NEEDED' if self.requests else self.state
+        if self.menu:
+            shown, prompt = self.menu.render(rows)
+            if self.menu.choices:
+                header = 2 if rows >= 3 else 0
+                self.targets = {i: self.menu.first + i - header + 1 for i in range(header, len(shown))}
+            input_row = prompt.ljust(width)[:width]
+            cursor = min(width - 1, len(prompt))
+            state = 'MENU'
+        elif self.question_options():
+            shown = self.question_lines(rows, width)
+        else:
+            shown = self.transcript(rows, width)
+        if self.targets and width == 80 and rows == 22 and (self.menu or self.question_number()):
+            shown[0] = shown[0][:69].ljust(70) + ('[ OK ]' if self.menu else '[ Send ]')
+        output = [visible(row).ljust(width)[:width] for row in shown]
+        output += [' ' * width] * (rows - len(output))
         suffix = ' | ' + state + ' | ? help'
         available = max(0, width - len(suffix))
         model = visible(self.model)
@@ -724,10 +945,11 @@ def screen_loop(screen, client):
         curses.curs_set(1)
     except curses.error:
         pass
-    # tmux consumes this mode and brackets F16 paste; it never reaches Twinax.
+    # tmux consumes this mode and brackets paste before it reaches the editor.
     sys.stdout.write('\x1b[?2004h')
     sys.stdout.flush()
     keys = Keys()
+    pointer = MenuPointer()
     previous = []
     previous_highlight = None
     last_draw = 0
@@ -780,8 +1002,11 @@ def screen_loop(screen, client):
                                 screen.chgat(row, highlight[0], highlight[1], curses.A_REVERSE)
                     screen.move(*cursor)
                     screen.refresh()
+                    pointer.poll(client, h, w)
                     previous = frame
                     previous_highlight = highlight
+                else:
+                    pointer.close()
                 last_draw = now
                 if client.bells:
                     sys.stdout.write('\a' * client.bells)
@@ -789,6 +1014,7 @@ def screen_loop(screen, client):
                     client.bells = 0
             time.sleep(.01)
     finally:
+        pointer.close()
         if os.environ.get('TMUX_PANE'):
             client.tmux('set-option', '-p', '-t', os.environ['TMUX_PANE'], '@console_compact', '0')
         sys.stdout.write('\x1b[?2004l')

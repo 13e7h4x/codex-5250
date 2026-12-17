@@ -91,6 +91,87 @@ class CompactCodex(unittest.TestCase):
         client.thread, client.model, client.state = 'synthetic-thread', 'test-model', 'IDLE'
         return client, rpc
 
+    def test_menus_own_arrows_numbers_and_pointer_until_closed(self):
+        c, rpc = self.client()
+        c.history.append('older prompt')
+        c.editor.insert('/model')
+        c.submit()
+        c.key('key', 'UP')
+        self.assertEqual(c.editor.text, '')
+        data = [{'model': 'hidden', 'hidden': True}] + [
+            {'model': 'm' + str(i), 'supportedReasoningEfforts':
+                [{'reasoningEffort': 'low'}, {'reasoningEffort': 'high'}]} for i in range(1, 30)]
+        c.event({'id': 1, 'result': {'data': data}})
+        frame, _ = c.frame(24, 80)
+        self.assertIn('> 1. m1', frame[2])
+        self.assertNotIn('hidden', ''.join(frame))
+        for key in ('DOWN', 'PAGEDOWN'):
+            c.key('key', key)
+        self.assertIn('> 22. m22', c.frame(24, 80)[0][3])
+        c.click(2 * 80 + 6)
+        self.assertIn('> 21. m21', c.frame(24, 80)[0][2])
+        self.assertEqual(c.model, 'test-model')
+        c.click(72)
+        self.assertEqual(c.model, 'm21')
+        c.editor.insert('/effort')
+        c.submit()
+        c.event({'id': 2, 'result': {'data': data}})
+        for key in ('9', 'ENTER'):
+            c.key('key', key)
+        self.assertIsNone(c.effort)
+        for key in ('BACKSPACE', '2', 'ENTER'):
+            c.key('key', key)
+        self.assertEqual(c.effort, 'high')
+        c.key('key', 'UP')
+        self.assertEqual(c.editor.text, 'older prompt')
+        c.key('key', 'DOWN')
+        c.editor.insert('synthetic')
+        c.submit()
+        self.assertEqual(rpc.messages[-1]['params']['effort'], 'high')
+        self.assertEqual(rpc.messages[-1]['params']['model'], 'm21')
+
+    def test_cancel_late_response_and_direct_entry(self):
+        c, rpc = self.client()
+        c.editor.insert('/')
+        c.submit()
+        c.key('key', 'ENTER')
+        c.key('key', 'ESC')
+        c.event({'id': 1, 'result': {'data': [{'model': 'late'}]}})
+        self.assertIsNone(c.menu)
+        c.editor.insert('/model direct-name')
+        c.submit()
+        self.assertEqual(c.model, 'direct-name')
+        self.assertEqual(len(rpc.messages), 1)
+
+    def test_question_pointer_keyboard_and_approval_isolation(self):
+        c, rpc = self.client()
+        c.editor.insert('saved draft')
+        questions = [{'id': 'q1', 'question': 'Synthetic?', 'options': [
+            {'label': 'Yes', 'description': 'detail ' * 40}, {'label': 'No'}]},
+            {'id': 'q2', 'question': 'Second?', 'options': [{'label': 'One'}, {'label': 'Two'}]}]
+        c.event({'id': 70, 'method': 'item/tool/requestUserInput',
+                 'params': {'threadId': c.thread, 'questions': questions}})
+        frame, _ = c.frame(24, 80)
+        self.assertNotIn('[ Send ]', frame[0])
+        c.click(4 * 80 + 4)
+        self.assertEqual(c.editor.text, '1')
+        c.key('key', 'DOWN')
+        self.assertIn('> 2. No', ''.join(c.frame(24, 80)[0]))
+        self.assertFalse(rpc.messages)
+        c.click(72)
+        c.frame(24, 80)
+        c.click(3 * 80 + 5)
+        c.key('key', 'ENTER')
+        self.assertEqual(rpc.messages[-1]['result']['answers'],
+                         {'q1': {'answers': ['No']}, 'q2': {'answers': ['One']}})
+        self.assertEqual(c.editor.text, 'saved draft')
+        c.event({'id': 71, 'method': 'item/commandExecution/requestApproval',
+                 'params': {'threadId': c.thread}})
+        c.frame(24, 80)
+        self.assertFalse(c.targets)
+        c.click(72)
+        self.assertEqual(len(rpc.messages), 1)
+
     def test_fixed_rows_and_unchanged_input_when_output_streams(self):
         client, _ = self.client()
         client.editor.insert('synthetic draft')
