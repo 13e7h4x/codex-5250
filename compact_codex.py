@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -313,7 +314,9 @@ class Rpc:
 
 
 def reply_choices(message):
-    """Recognize a short, final question with an explicit list of replies."""
+    """Recognize only explicit, short lists following a question."""
+    if len(message) > 1400 or '```' in message:
+        return None
     lines = message.strip().splitlines()
     options = []
     while lines and lines[-1].startswith('- '):
@@ -323,7 +326,13 @@ def reply_choices(message):
             return None
         options.append({'label': label})
     question = '\n'.join(lines).strip()
-    if 2 <= len(options) and question.endswith('?') and len(question) <= 700:
+    # Some models add "Select an answer to continue." after the question.
+    trailer = question.rpartition('?')[2].strip()
+    if trailer and not re.fullmatch(
+            r'(?:please )?(?:select|choose|pick) (?:one|an answer|an option|a response)'
+            r'(?: to (?:continue|complete the test))?[.:!]?', trailer, re.I):
+        return None
+    if 2 <= len(options) and '?' in question and len(question) <= 700:
         return {'question': question, 'options': options[::-1]}
 
 
@@ -392,7 +401,7 @@ class Client:
         self.saved_history_draft = ''
         self.requests = deque()
         self.reply = None
-        self.last_message = ''
+        self.pending_choices = None
         self.saved_editor = None
         self.answered = {}
         self.question_index = 0
@@ -465,6 +474,8 @@ class Client:
                 turn = result.get('turn', {})
                 if turn.get('id') not in self.completed:
                     self.turn = turn.get('id', self.turn)
+            elif method == 'turn/steer':
+                self.append('You: ' + context)
             elif method == 'model/list':
                 self.load_choices(result)
             return
@@ -487,9 +498,11 @@ class Client:
                 self.append('Interaction not supported here: ' + method +
                             '. It was not approved; use the native Codex client for this feature.')
                 return
+            self.pending_choices = None
             if not self.requests:
                 self.menu = None
-                self.reply = None
+                if self.reply:
+                    self.dismiss_reply()
                 self.saved_editor = self.editor
                 self.editor = Editor()
             self.requests.append(message)
@@ -500,7 +513,7 @@ class Client:
         if method == 'serverRequest/resolved':
             self.resolve_request(p.get('requestId'))
         elif method == 'turn/started':
-            self.last_message = ''
+            self.pending_choices = None
             self.turn = p['turn']['id']
             self.busy = True
             self.state = 'WORKING'
@@ -520,7 +533,23 @@ class Client:
                 old = ('agent', item_id)
                 self.append(item.get('text', self.blocks.get(old, '')), old)
                 if self.blocks[old].strip():
-                    self.last_message = self.blocks[old]
+                    text = self.blocks[old].strip()
+                    # A short acknowledgement can follow a question in a
+                    # separate message. Substantive new text supersedes it.
+                    if not re.fullmatch(r'(?:the |your )?(?:yes/no )?(?:test )?'
+                                        r'(?:prompt|question) is ready[.!]?', text, re.I):
+                        if self.reply:
+                            self.dismiss_reply()
+                        self.pending_choices = reply_choices(text)
+            elif kind == 'sleep':
+                # A text-only question followed by sleep would otherwise
+                # leave the user waiting for the model and vice versa.
+                if (method == 'item/started' and self.busy and self.turn
+                        and self.state == 'WORKING' and p.get('turnId', self.turn) == self.turn
+                        and self.pending_choices and self.can_offer_choices()):
+                    self.reply = self.pending_choices
+                    self.pending_choices = None
+                self.append('[sleep]', key)
             elif kind == 'commandExecution':
                 text = '$ ' + item.get('command', '')
                 if method == 'item/completed':
@@ -546,9 +575,11 @@ class Client:
             self.state = 'IDLE'
             if turn.get('status') == 'completed':
                 self.bells += 1
-                if not (self.requests or self.editor.text or self.scroll or self.menu):
-                    self.reply = reply_choices(self.last_message)
-            self.last_message = ''
+                if self.pending_choices and self.can_offer_choices():
+                    self.reply = self.pending_choices
+            elif self.reply:
+                self.dismiss_reply()
+            self.pending_choices = None
             if turn.get('status') != 'completed' and turn.get('error'):
                 self.append('Turn failed: ' + str(turn['error'].get('message', 'Unknown error')))
                 self.state = 'ERROR'
@@ -559,6 +590,16 @@ class Client:
                     self.resolve_request(pending['id'])
         elif method == 'error':
             self.append('Codex: ' + str(p.get('error', {}).get('message', 'Backend error')))
+
+    def can_offer_choices(self):
+        return not (self.requests or self.reply or self.editor.text or self.scroll or self.menu)
+
+    def dismiss_reply(self):
+        if self.question_number():
+            self.editor.clear()
+        self.reply = None
+        self.follow_option = False
+        self.scroll = 0
 
     def resolve_request(self, request_id):
         was_first = bool(self.requests) and self.requests[0]['id'] == request_id
@@ -763,6 +804,8 @@ class Client:
             request = self.requests[0]
             q = self.question()
             if q:
+                if not text.strip():
+                    return  # A blank Enter must not skip a question.
                 answer = text
                 options = q.get('options') or []
                 choice = self.question_number()
@@ -789,8 +832,17 @@ class Client:
             number = self.question_number()
             if number:
                 text = self.reply['options'][number - 1]['label']
-            self.reply = None
-            self.follow_option = False
+            if self.busy:
+                if not self.turn or self.state != 'WORKING':
+                    return
+                # Steer only the turn showing the text question. Never
+                # turn a late answer into a new turn or an approval.
+                self.rpc.request('turn/steer', {'threadId': self.thread,
+                    'expectedTurnId': self.turn, 'input': [{'type': 'text', 'text': text}]}, text)
+                self.editor.clear()
+                self.dismiss_reply()
+                return
+            self.dismiss_reply()
         if text in ('?', '/help'):
             self.show_help()
             self.editor.clear()
@@ -833,11 +885,9 @@ class Client:
 
     def key(self, kind, value):
         if self.reply and kind == 'key' and value in ('ESC', '\x03'):
-            if self.question_number() or value == '\x03':
+            if value == '\x03':
                 self.editor.clear()
-            self.reply = None
-            self.follow_option = False
-            self.scroll = 0
+            self.dismiss_reply()
             return
         if self.menu:
             if kind == 'key':

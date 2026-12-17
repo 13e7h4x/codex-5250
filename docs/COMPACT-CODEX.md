@@ -108,18 +108,21 @@ PageUp/PageDown move between pages. Prompt history resumes after closing.
 Direct entry works with `/model ID` and `/effort VALUE`. Changing models
 resets the effort override because valid levels vary by model.
 
-Structured multiple choice questions accept the same selection controls.
-Click [ Send ] or press Enter to submit. Free-form text is also supported.
-Clear an existing typed answer before pointing at another option.
-Secret prompts and command/file approvals have no mouse buttons.
+The compact profile enables the experimental default_mode_request_user_input
+feature in Codex CLI 0.178.0. Native questions show CODEX QUESTION. Use the
+arrows, a number or a left click to select an option, then press Enter or
+click [ Send ]. An empty Enter leaves the question open. You can also type
+a free-form answer. Clear an existing answer before pointing at another
+option. Secret prompts and command/file approvals have no mouse buttons.
 
-The backend can also ask in ordinary text. The compact instructions ask
-for a short question ending in a question mark and two to six short
-dash-prefixed options at the end of a response. When the input is empty
-and the view is at the bottom, matching replies show a REPLY TO CODEX
-picker. Escape returns to chat. Confirming sends the chosen label as a
-normal follow-up message. Other prose remains plain text. A reply cannot
-grant permission through the approval protocol.
+When the model asks in text, the client recognizes short questions followed
+by two to six dash-prefixed options. If the draft is empty and the view is
+at the bottom, REPLY TO CODEX appears at turn completion or when the model
+starts a sleep after asking. Press Esc to dismiss it. Confirming sends a
+normal follow-up after completion. During sleep the reply goes to the
+active turn with its ID checked by the server. Neither path grants approval.
+Other prose stays in the transcript. Restart the compact client to pick up
+profile and instruction changes.
 
 `/new [directory]` opens an ephemeral
 thread. Ctrl+C interrupts a turn or clears idle input. `/quit` exits when idle.

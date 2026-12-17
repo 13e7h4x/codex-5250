@@ -224,6 +224,79 @@ class CompactCodex(unittest.TestCase):
                         'Run?\n- Yes\n- No\nmore text'):
             self.assertIsNone(compact.reply_choices(message))
 
+    def test_explicit_question_then_sleep_steers_only_the_active_turn(self):
+        c, rpc = self.client()
+        c.event({'method': 'turn/started', 'params': {'turn': {'id': 'active'}}})
+        c.event({'method': 'item/completed', 'params': {'item': {
+            'type': 'agentMessage', 'id': 'q',
+            'text': 'Is the sample correct? Select an answer to complete the test.\n- Yes\n- No'}}})
+        self.assertFalse(c.reply)
+        c.event({'method': 'item/started', 'params': {'turnId': 'active',
+                 'item': {'type': 'sleep', 'id': 'wait', 'durationMs': 10000}}})
+        frame, _ = c.frame(24, 80)
+        self.assertIn('REPLY TO CODEX', frame[0])
+        self.assertIn('INPUT NEEDED', frame[-1])
+        c.key('key', 'ENTER')
+        c.click(next(row * 80 + 3 for row, n in c.targets.items() if n == 1))
+        self.assertFalse(rpc.messages)
+        self.assertIn('[ Send ]', c.frame(24, 80)[0][0])
+        c.click(72)
+        self.assertEqual(len(rpc.messages), 1)
+        self.assertEqual(rpc.messages[0]['method'], 'turn/steer')
+        self.assertEqual(rpc.messages[0]['params'], {'threadId': c.thread,
+            'expectedTurnId': 'active', 'input': [{'type': 'text', 'text': 'Yes'}]})
+        self.assertFalse(c.reply)
+        c.event({'id': rpc.messages[0]['id'], 'result': {'turnId': 'active'}})
+        self.assertIn('You: Yes', c.blocks.values())
+        c.event({'method': 'turn/completed', 'params': {'turn': {
+            'id': 'active', 'status': 'completed'}}})
+        self.assertFalse(c.reply)
+        self.assertEqual(len(rpc.messages), 1)
+
+    def test_short_ready_message_keeps_question_but_new_text_replaces_it(self):
+        for last, expected in [('The Yes/No test prompt is ready.', True),
+                               ('I already finished the work.', False)]:
+            c, rpc = self.client()
+            for i, text in enumerate(['Continue?\n- Yes\n- No', last]):
+                c.event({'method': 'item/completed', 'params': {'item': {
+                    'type': 'agentMessage', 'id': str(i), 'text': text}}})
+            c.event({'method': 'turn/completed', 'params': {'turn': {
+                'id': 'example', 'status': 'completed'}}})
+            self.assertEqual(bool(c.reply), expected)
+            self.assertFalse(rpc.messages)
+
+    def test_native_question_takes_priority_and_needs_nonblank_confirmation(self):
+        c, rpc = self.client()
+        c.reply = compact.reply_choices('Continue?\n- Yes\n- No')
+        c.key('key', '2')
+        c.event({'id': 86, 'method': 'item/tool/requestUserInput', 'params': {
+            'threadId': c.thread, 'questions': [{'id': 'choice', 'question': 'Pick?',
+                'options': [{'label': 'Alpha'}, {'label': 'Beta'}]}]}})
+        self.assertFalse(c.reply)
+        c.key('key', 'ENTER')
+        self.assertFalse(rpc.messages)
+        self.assertIn('CODEX QUESTION', c.frame(24, 80)[0][0])
+        c.key('key', 'DOWN')
+        c.key('key', 'ENTER')
+        self.assertEqual(rpc.messages[0]['result']['answers'], {'choice': {'answers': ['Alpha']}})
+        self.assertEqual(c.editor.text, '')
+
+    def test_sleep_picker_never_displaces_draft_or_fires_after_interrupt(self):
+        for draft in ('', 'my draft'):
+            c, rpc = self.client()
+            c.event({'method': 'turn/started', 'params': {'turn': {'id': 'a'}}})
+            c.editor.insert(draft)
+            c.event({'method': 'item/completed', 'params': {'item': {
+                'type': 'agentMessage', 'id': 'q', 'text': 'Continue?\n- Yes\n- No'}}})
+            c.event({'method': 'item/started', 'params': {'turnId': 'a',
+                     'item': {'id': 's', 'type': 'sleep'}}})
+            self.assertEqual(bool(c.reply), not draft)
+            c.event({'method': 'turn/completed', 'params': {'turn': {
+                'id': 'a', 'status': 'interrupted'}}})
+            self.assertFalse(c.reply)
+            self.assertEqual(c.editor.text, draft)
+            self.assertFalse(rpc.messages)
+
     def test_timeout_and_recovery_after_turn_error(self):
         c, rpc = self.client()
         c.state = 'ERROR'

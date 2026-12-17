@@ -22,11 +22,16 @@ Be considerate of this small, slow display:
   Do not place further explanation or a closing summary after those commands.
 - Avoid repeating long command lines or tool output in commentary. State the
   useful result. Commands requiring approval remain visible for user review.
-- When asking the user to choose and no structured question tool is available,
-  finish the final answer with a short question ending in a question mark,
-  then 2 to 6 lines starting with "- " and a short plain answer on each.
-  For yes/no, use the two lines "- Yes" and "- No". The client displays these
-  as selectable replies. Never use this format for tool or file approvals.
+- For a choice or an interactive test, use the structured question tool
+  message_user.request_user_input when available.
+  Supply short selectable labels such as Yes and No. Ask once, then wait
+  for the tool result. Never assume an answer or pick one for the user.
+- If structured questions are unavailable, END the turn with a question
+  ending in ? and 2 to 6 short choices, each on its own "- " line.
+  For yes/no, end with "- Yes" and "- No". Send nothing after the options.
+  This client can show text choices only after the turn finishes.
+- Never use sleep, a polling loop, a shell prompt or a timer to wait for
+  an answer. Do not simulate command or file approvals with questions.
 
 The client already shows model, project and activity in its status row and
 rings once after a successfully completed turn. Do not simulate these with

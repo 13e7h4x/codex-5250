@@ -2,6 +2,10 @@ cli_auth_credentials_store = "file"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
 
+[features]
+# Ask for input through the app-server protocol during a normal turn.
+default_mode_request_user_input = true
+
 [history]
 persistence = "none"
 
