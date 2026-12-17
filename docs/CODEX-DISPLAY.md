@@ -5,6 +5,23 @@ using the official Codex app-server. The older native-TUI and bridge-wide
 renderer research below remains relevant to the native fallback and other
 applications; it is not the compact client's layout implementation.
 
+## Monochrome rendering
+
+Use the enhanced 5250 converter profile with attribute support. Input,
+prompt history and Markdown headings use high intensity. Command lines
+beginning with `$ ` are underlined. Selected choices and error messages
+use bright reverse video. The reverse status line brightens during a turn.
+The client keeps the 22/1/1 layout and redraws rows when text or style changes.
+
+**IBM 3486 contrast tip.** Set the screen contrast below maximum. At maximum
+contrast, normal and high-intensity green can look identical. Lower the
+contrast until you can see the difference. Leave Extended Display set to OFF.
+
+The 5250 bridge needs a blank cell for each field boundary. Styling can fall
+back to plain text at a screen edge or on a crowded line. The selection marker
+`>` still identifies the active choice. The status line reserves a space at
+each end on the 3486.
+
 ## Completion bell
 
 The console profile now selects `tui.notifications = ["agent-turn-complete"]`,

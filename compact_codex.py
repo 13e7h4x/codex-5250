@@ -965,8 +965,13 @@ class Client:
             shown = self.question_lines(rows, width)
         else:
             shown = self.transcript(rows, width)
-        if self.targets and width == 80 and rows == 22 and (self.menu or self.question_number()):
-            shown[0] = shown[0][:69].ljust(70) + ('[ OK ]' if self.menu else '[ Send ]')
+        # Give generated titles a leading attribute cell. Keep the action
+        # button at its fixed click target and leave transcript text intact.
+        if shown and width == 80 and rows == 22 and (self.menu or self.question_options()):
+            if len(shown[0]) < 69:
+                shown[0] = ' ' + shown[0]
+            if self.targets and (self.menu or self.question_number()):
+                shown[0] = shown[0][:69].ljust(70) + ('[ OK ]' if self.menu else '[ Send ]')
         output = [visible(row).ljust(width)[:width] for row in shown]
         output += [' ' * width] * (rows - len(output))
         suffix = ' | ' + state + ' | ? help'
@@ -975,8 +980,34 @@ class Client:
         project = visible(Path(self.cwd).name)
         budget = max(0, (available - 3) // 2)
         left = model[:budget] + ' | ' + project[:max(0, available - budget - 3)]
-        status = (left + suffix).ljust(width)[:width]
+        # Keep both attribute cells inside the status row on an 80-column CRT.
+        if width >= 40:
+            status = (' ' + left[:max(0, available - 2)] + suffix).ljust(width)[:width]
+        else:
+            status = (left + suffix).ljust(width)[:width]
         return output + [input_row, status], (height - 2, cursor)
+
+
+def row_style(client, row, text, height):
+    """Keep the frame and clipboard text independent of character attributes."""
+    if row == height - 1:
+        return curses.A_REVERSE | (curses.A_BOLD if client.busy else 0)
+    if row == height - 2:
+        return curses.A_BOLD
+    if row in client.targets:
+        selected = client.menu.index + 1 if client.menu else client.question_number()
+        if client.targets[row] == selected:
+            return curses.A_REVERSE | curses.A_BOLD
+        return curses.A_NORMAL
+    if row == 0 and (client.menu or client.requests or client.reply):
+        return curses.A_BOLD
+    if text.startswith(('Backend error:', 'Turn failed:', 'Exit code:', 'Codex backend disconnected.')):
+        return curses.A_BOLD | curses.A_REVERSE
+    if text.startswith('$ '):
+        return curses.A_UNDERLINE
+    if text.startswith(('You: ', '# ', '## ', '### ', 'File changes:', '5250 Codex ')):
+        return curses.A_BOLD
+    return curses.A_NORMAL
 
 
 def screen_loop(screen, client):
@@ -1033,12 +1064,13 @@ def screen_loop(screen, client):
                 if h >= 3 and w >= 4:
                     frame, cursor = client.frame(h, w)
                     highlight = client.editor.highlight(w)
-                    for row, text in enumerate(frame):
-                        if (row >= len(previous) or previous[row] != text or
+                    styled = [(text, row_style(client, row, text, h))
+                              for row, text in enumerate(frame)]
+                    for row, (text, attr) in enumerate(styled):
+                        if (row >= len(previous) or previous[row] != styled[row] or
                                 row == h - 2 and highlight != previous_highlight):
                             try:
-                                screen.addnstr(row, 0, text, w,
-                                               curses.A_REVERSE if row == h - 1 else curses.A_NORMAL)
+                                screen.addnstr(row, 0, text, w, attr)
                             except curses.error:
                                 pass  # Bottom-right cell may report ERR after being drawn.
                             if row == h - 2 and highlight:
@@ -1046,7 +1078,7 @@ def screen_loop(screen, client):
                     screen.move(*cursor)
                     screen.refresh()
                     pointer.poll(client, h, w)
-                    previous = frame
+                    previous = styled
                     previous_highlight = highlight
                 else:
                     pointer.close()

@@ -26,6 +26,29 @@ class FakeRpc:
 
 
 class CompactCodex(unittest.TestCase):
+    def test_monochrome_text_and_focus_leave_frame_text_untouched(self):
+        c, _ = self.client()
+        c.blocks.clear()
+        c.append('You: example\n## Title\n$ command\nordinary\nExit code: 1')
+        c.editor.insert('abc')
+        frame, cursor = c.frame(24, 80)
+        def attr(row):
+            return compact.row_style(c, row, frame[row], 24)
+        bold = compact.curses.A_BOLD
+        rev = compact.curses.A_REVERSE
+        self.assertEqual([attr(i) for i in range(5)],
+                         [bold, bold, compact.curses.A_UNDERLINE, 0, bold | rev])
+        self.assertEqual((attr(22), attr(23)), (bold, rev))
+        self.assertTrue(frame[23].startswith(' ') and frame[23].endswith(' '))
+        self.assertEqual(c.frame(24, 80), (frame, cursor))
+        c.menu = compact.Menu('/model', [('a', 'first'), ('b', 'second')])
+        frame, _ = c.frame(24, 80)
+        self.assertEqual((attr(2), attr(3)), (bold | rev, 0))
+        c.menu.move('DOWN')
+        frame, _ = c.frame(24, 80)
+        self.assertEqual((attr(2), attr(3)), (0, bold | rev))
+        self.assertEqual(c.editor.text, 'abc')
+
     def test_thread_gets_actual_geometry_and_small_terminal_instructions(self):
         client, rpc = self.client()
         client.screen_rows, client.columns = 24, 80

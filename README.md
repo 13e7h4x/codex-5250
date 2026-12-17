@@ -8,6 +8,11 @@ approvals, questions and a completion bell.
 
 Huge thanks to [@Inmbolmie](https://github.com/inmbolmie) for their effort keeping these terminals usable in the present era.
 
+**IBM 3486 contrast tip.** Set the screen contrast below maximum. At maximum
+contrast, normal and high-intensity green can look identical. Lower the
+contrast until you can see the difference. Leave Extended Display set to OFF.
+See [monochrome rendering](docs/CODEX-DISPLAY.md#monochrome-rendering) for the display conventions.
+
 ## Run on Linux
 
 Install Python 3.10 or later with curses and the official Codex CLI
