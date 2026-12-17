@@ -310,6 +310,21 @@ class Rpc:
         self.process.stdout.close()
 
 
+def reply_choices(message):
+    """Recognize a short, final question with an explicit list of replies."""
+    lines = message.strip().splitlines()
+    options = []
+    while lines and lines[-1].startswith('- '):
+        label = lines.pop()[2:].strip()
+        if (not label or len(label) > 68 or not label.isprintable()
+                or label.startswith('/') or label == '?' or len(options) >= 6):
+            return None
+        options.append({'label': label})
+    question = '\n'.join(lines).strip()
+    if 2 <= len(options) and question.endswith('?') and len(question) <= 700:
+        return {'question': question, 'options': options[::-1]}
+
+
 @dataclass
 class Menu:
     command: str
@@ -374,6 +389,8 @@ class Client:
         self.history_index = None
         self.saved_history_draft = ''
         self.requests = deque()
+        self.reply = None
+        self.last_message = ''
         self.saved_editor = None
         self.answered = {}
         self.question_index = 0
@@ -451,6 +468,7 @@ class Client:
             return
         method, p = message['method'], message.get('params', {})
         if method == '_disconnected':
+            self.reply = None
             self.menu = None
             self.state = 'OFFLINE'
             self.busy = False
@@ -469,6 +487,7 @@ class Client:
                 return
             if not self.requests:
                 self.menu = None
+                self.reply = None
                 self.saved_editor = self.editor
                 self.editor = Editor()
             self.requests.append(message)
@@ -479,6 +498,7 @@ class Client:
         if method == 'serverRequest/resolved':
             self.resolve_request(p.get('requestId'))
         elif method == 'turn/started':
+            self.last_message = ''
             self.turn = p['turn']['id']
             self.busy = True
             self.state = 'WORKING'
@@ -497,6 +517,8 @@ class Client:
                 # Replace, don't duplicate streamed content.
                 old = ('agent', item_id)
                 self.append(item.get('text', self.blocks.get(old, '')), old)
+                if self.blocks[old].strip():
+                    self.last_message = self.blocks[old]
             elif kind == 'commandExecution':
                 text = '$ ' + item.get('command', '')
                 if method == 'item/completed':
@@ -522,7 +544,10 @@ class Client:
             self.state = 'IDLE'
             if turn.get('status') == 'completed':
                 self.bells += 1
-            elif turn.get('error'):
+                if not (self.requests or self.editor.text or self.scroll or self.menu):
+                    self.reply = reply_choices(self.last_message)
+            self.last_message = ''
+            if turn.get('status') != 'completed' and turn.get('error'):
                 self.append('Turn failed: ' + str(turn['error'].get('message', 'Unknown error')))
                 self.state = 'ERROR'
             elif turn.get('status') == 'interrupted':
@@ -621,6 +646,8 @@ class Client:
             self.append('Reasoning effort for next prompt: ' + value)
 
     def question(self):
+        if not self.requests:
+            return self.reply
         if self.requests and self.requests[0]['method'] == 'item/tool/requestUserInput':
             questions = self.requests[0]['params'].get('questions', [])
             if self.question_index < len(questions):
@@ -688,7 +715,8 @@ class Client:
                 self.scroll = pos
         self.follow_option = False
         self.scroll = min(self.scroll, max(0, len(lines) - size))
-        shown = ['CODEX QUESTION'] if rows > 1 else []
+        title = 'REPLY TO CODEX    Esc returns to chat' if self.reply else 'CODEX QUESTION'
+        shown = [title] if rows > 1 else []
         for part, number in lines[self.scroll:self.scroll + size]:
             if number:
                 self.targets[len(shown)] = number
@@ -755,6 +783,12 @@ class Client:
             return
         if not text.strip():
             return
+        if self.reply:
+            number = self.question_number()
+            if number:
+                text = self.reply['options'][number - 1]['label']
+            self.reply = None
+            self.follow_option = False
         if text in ('?', '/help'):
             self.show_help()
             self.editor.clear()
@@ -796,6 +830,13 @@ class Client:
         self.scroll = 0
 
     def key(self, kind, value):
+        if self.reply and kind == 'key' and value in ('ESC', '\x03'):
+            if self.question_number() or value == '\x03':
+                self.editor.clear()
+            self.reply = None
+            self.follow_option = False
+            self.scroll = 0
+            return
         if self.menu:
             if kind == 'key':
                 self.menu_key(value)
@@ -836,7 +877,7 @@ class Client:
         if value == 'ENTER':
             self.submit()
         elif value in ('PAGEUP', 'PAGEDOWN'):
-            if self.requests:
+            if self.requests or self.reply:
                 self.scroll = max(0, self.scroll + (10 if value == 'PAGEDOWN' else -10))
             else:
                 self.scroll = max(0, self.scroll + (10 if value == 'PAGEUP' else -10))
@@ -909,7 +950,7 @@ class Client:
             self.append('Choice list timed out. Retry or enter the value directly.')
         secret = bool(self.question() and self.question().get('isSecret'))
         input_row, cursor = self.editor.row(width, secret)
-        state = 'INPUT NEEDED' if self.requests else self.state
+        state = 'INPUT NEEDED' if self.requests or self.reply else self.state
         if self.menu:
             shown, prompt = self.menu.render(rows)
             if self.menu.choices:

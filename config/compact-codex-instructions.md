@@ -22,6 +22,11 @@ Be considerate of this small, slow display:
   Do not place further explanation or a closing summary after those commands.
 - Avoid repeating long command lines or tool output in commentary. State the
   useful result. Commands requiring approval remain visible for user review.
+- When asking the user to choose and no structured question tool is available,
+  finish the final answer with a short question ending in a question mark,
+  then 2 to 6 lines starting with "- " and a short plain answer on each.
+  For yes/no, use the two lines "- Yes" and "- No". The client displays these
+  as selectable replies. Never use this format for tool or file approvals.
 
 The client already shows model, project and activity in its status row and
 rings once after a successfully completed turn. Do not simulate these with

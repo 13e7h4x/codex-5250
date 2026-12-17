@@ -172,6 +172,45 @@ class CompactCodex(unittest.TestCase):
         c.click(72)
         self.assertEqual(len(rpc.messages), 1)
 
+    def test_plain_reply_needs_confirmation_and_never_runs_commands(self):
+        c, rpc = self.client()
+        def finish(n):
+            c.event({'method': 'item/completed', 'params': {'item': {
+                'type': 'agentMessage', 'id': n, 'text': 'Choose the sample?\n- Yes\n- No'}}})
+            c.event({'method': 'turn/completed', 'params': {'turn': {'id': n, 'status': 'completed'}}})
+        finish('a')
+        frame, _ = c.frame(24, 80)
+        self.assertIn('REPLY TO CODEX', frame[0])
+        c.click(4 * 80 + 5)
+        self.assertEqual(c.editor.text, '2')
+        self.assertFalse(rpc.messages)
+        c.key('key', 'ESC')
+        self.assertIsNone(c.reply)
+        self.assertFalse(c.editor.text)
+        c.editor.insert('pending draft')
+        finish('b')
+        self.assertIsNone(c.reply)
+        c.editor.clear()
+        finish('c')
+        c.key('key', '2')
+        c.frame(24, 80)
+        c.click(72)
+        self.assertEqual(rpc.messages[-1]['method'], 'turn/start')
+        self.assertEqual(rpc.messages[-1]['params']['input'][0]['text'], 'No')
+        for message in ('Files:\n- Yes\n- No', 'Run?\n- /approve\n- No',
+                        'Run?\n- Yes\n- No\nmore text'):
+            self.assertIsNone(compact.reply_choices(message))
+
+    def test_timeout_and_recovery_after_turn_error(self):
+        c, rpc = self.client()
+        c.state = 'ERROR'
+        c.open_menu('/model')
+        c.menu.deadline = 0
+        self.assertIn('timed out', ''.join(c.frame(24, 80)[0]))
+        self.assertIsNone(c.menu)
+        c.event({'id': 1, 'result': {'data': [{'model': 'late'}]}})
+        self.assertIsNone(c.menu)
+
     def test_fixed_rows_and_unchanged_input_when_output_streams(self):
         client, _ = self.client()
         client.editor.insert('synthetic draft')
