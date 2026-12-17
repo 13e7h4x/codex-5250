@@ -13,6 +13,10 @@ contrast, normal and high-intensity green can look identical. Lower the
 contrast until you can see the difference. Leave Extended Display set to OFF.
 See [monochrome rendering](docs/CODEX-DISPLAY.md#monochrome-rendering) for the display conventions.
 
+While output streams, the client combines screen updates and prioritizes
+typing. For hardware scrolling, use [converter patch 9](https://github.com/13e7h4x/5250-console-improvements).
+See [streaming and typing](docs/CODEX-DISPLAY.md#streaming-and-typing).
+
 ## Run on Linux
 
 Install Python 3.10 or later with curses and the official Codex CLI

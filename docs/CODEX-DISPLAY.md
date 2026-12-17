@@ -22,6 +22,24 @@ back to plain text at a screen edge or on a crowded line. The selection marker
 `>` still identifies the active choice. The status line reserves a space at
 each end on the 3486.
 
+## Streaming and typing
+
+The client processes each backend event and coalesces intermediate screen
+updates. During a continuous response it normally draws at most once every
+260 ms. A short quiet period lets the latest text through sooner. Keyboard
+input, requests for a decision, errors and turn completion take priority.
+Input wakes the client immediately, with a minimum interval of 12 ms between
+urgent draws. Physical display latency also depends on queued writes.
+
+Inside the managed console, the client checks the bridge's local performance
+counters during streaming. It waits if the display is busy or more than four
+command entries are pending. It stops deferring a draw after 1.45 seconds.
+The check reads no screen text or keyboard data. Standalone sessions and
+sessions without a responsive control socket use local timing.
+
+Install the matching converter scroll-region patch to let tmux move lines
+in the 22-row output area while keeping the draft and status in place.
+
 ## Completion bell
 
 The console profile now selects `tui.notifications = ["agent-turn-complete"]`,

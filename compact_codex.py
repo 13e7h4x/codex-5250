@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import threading
 import time
 import unicodedata
 
-from menu_pointer import MenuPointer
+from menu_pointer import DisplayQueue, MenuPointer
 
 
 MAX_DRAFT = 262144
@@ -1060,6 +1061,42 @@ def row_style(client, row, text, height):
     return curses.A_NORMAL
 
 
+class DrawSchedule:
+    """Coalesce intermediate frames while keeping all backend events."""
+    def __init__(self):
+        self.last_draw = None
+        self.last_delta = None
+        self.urgent = False
+        self.queue = DisplayQueue()
+
+    def received(self, event, now):
+        if event.get('method') == 'item/agentMessage/delta':
+            self.last_delta = now
+        elif 'id' in event or event.get('method') in ('turn/completed', 'error', '_disconnected'):
+            self.urgent = True
+
+    def ready(self, now):
+        if self.last_draw is None:
+            return True
+        elapsed = now - self.last_draw
+        if self.urgent:
+            return elapsed >= .012
+        if self.last_delta is None:
+            return elapsed >= .1
+        # During a burst render at most one intermediate frame per 260 ms.
+        # After a short quiet period flush the newest text as soon as possible.
+        interval = .26 if now - self.last_delta < .045 else .05
+        if elapsed < interval:
+            return False
+        # Never let a stale pressure report starve the display.
+        return elapsed >= 1.45 or not self.queue.pending(now)
+
+    def drawn(self, now):
+        self.last_draw = now
+        self.last_delta = None
+        self.urgent = False
+
+
 def screen_loop(screen, client):
     screen.keypad(False)
     screen.nodelay(True)
@@ -1076,7 +1113,7 @@ def screen_loop(screen, client):
     pointer = MenuPointer()
     previous = []
     previous_highlight = None
-    last_draw = 0
+    schedule = DrawSchedule()
     try:
         if os.environ.get('TMUX_PANE'):
             client.tmux('set-option', '-p', '-t', os.environ['TMUX_PANE'], '@console_compact', '1')
@@ -1089,11 +1126,13 @@ def screen_loop(screen, client):
                 except queue.Empty:
                     break
                 client.event(event)
+                schedule.received(event, time.monotonic())
             for _ in range(2048):
                 try:
                     char = screen.get_wch()
                 except curses.error:
                     break
+                schedule.urgent = True
                 if isinstance(char, int):
                     if char == curses.KEY_RESIZE:
                         previous = []
@@ -1107,9 +1146,10 @@ def screen_loop(screen, client):
                 for event in keys.feed(char):
                     client.key(*event)
             for event in keys.tick():
+                schedule.urgent = True
                 client.key(*event)
             now = time.monotonic()
-            if now - last_draw >= .1:
+            if schedule.ready(now):
                 h, w = screen.getmaxyx()
                 if h >= 3 and w >= 4:
                     frame, cursor = client.frame(h, w)
@@ -1132,13 +1172,15 @@ def screen_loop(screen, client):
                     previous_highlight = highlight
                 else:
                     pointer.close()
-                last_draw = now
+                schedule.drawn(now)
                 if client.bells:
                     sys.stdout.write('\a' * client.bells)
                     sys.stdout.flush()
                     client.bells = 0
-            time.sleep(.01)
+            # Let terminal input wake the loop without increasing idle polling.
+            select.select([sys.stdin], [], [], .004 if schedule.urgent else .01)
     finally:
+        schedule.queue.close()
         pointer.close()
         if os.environ.get('TMUX_PANE'):
             client.tmux('set-option', '-p', '-t', os.environ['TMUX_PANE'], '@console_compact', '0')
