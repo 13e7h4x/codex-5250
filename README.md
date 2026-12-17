@@ -40,6 +40,10 @@ For the additional tmux integration test install tmux and ncurses tools,
 and set `CONVERTER_ROOT` to the enhanced converter checkout or place it
 in the sibling directory `5250_usb_converter`.
 
-The CLI and models are supplied separately. This independent project has
-no affiliation with OpenAI or IBM. No redistribution license has been
-selected for this new client.
+## License
+
+Copyright (C) 2026 13e7h4x. The client is licensed under the
+[GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only).
+It comes without warranty. The official Codex CLI and models are supplied
+separately under their own terms. This independent project has no
+affiliation with OpenAI or IBM.

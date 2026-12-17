@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 13e7h4x
 """Fixed-row Codex client for small terminals. Private session state stays in RAM.
 
 Uses the official, version-matched Codex app-server JSONL protocol over stdio.

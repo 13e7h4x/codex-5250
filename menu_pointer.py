@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 13e7h4x
 """Use the 3486 coordinate queue only for a visible compact picker."""
 import os
 import socket
