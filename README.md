@@ -6,6 +6,8 @@ the input and one for the status. Only changed rows are redrawn. Page keys
 scroll output independently. The client supports choice menus, explicit
 approvals, questions and a completion bell.
 
+Huge thanks to [@Inmbolmie](https://github.com/inmbolmie) for their effort keeping these terminals usable in the present era.
+
 ## Run on Linux
 
 Install Python 3.10 or later with curses and the official Codex CLI
