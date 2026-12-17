@@ -1,0 +1,15 @@
+cli_auth_credentials_store = "file"
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+
+[history]
+persistence = "none"
+
+[tui]
+animations = false
+notifications = ["agent-turn-complete"]
+notification_method = "bel"
+notification_condition = "always"
+
+[analytics]
+enabled = false

@@ -1,0 +1,14 @@
+*.py text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.example text eol=lf
+.githooks/* text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+*.inputrc text eol=lf
+*.vim text eol=lf
+*.terminfo text eol=lf
+config/*.toml text eol=lf
+scripts/run-codex text eol=lf
+config/*.bashrc text eol=lf
+config/*.conf text eol=lf

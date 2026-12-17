@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+console_python=$(git config --get console.python || true)
+exec "${console_python:-python3}" scripts/check-public-diff.py

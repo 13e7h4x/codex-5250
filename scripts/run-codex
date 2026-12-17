@@ -1,0 +1,44 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+launch_dir=$PWD
+cd "$project_dir"
+export PATH="$HOME/.local/bin:$PATH"
+export HISTFILE=/dev/null HISTSIZE=0 HISTFILESIZE=0
+console_codex=${CONSOLE_CODEX_BIN:-"$HOME/.local/bin/codex"}
+if [[ ! -x "$console_codex" ]]; then
+    printf 'Codex is not installed. Install the Codex CLI first.\n'
+    exit 1
+fi
+# Keep conversations, databases, and runtime logs in RAM. Only the credentials
+# file is retained in ignored, private storage for the next launch.
+runtime_dir=$(mktemp -d "${RUNTIME_DIRECTORY:-/dev/shm}/5250-codex.XXXXXXXX")
+trap 'rm -rf -- "$runtime_dir"' EXIT
+export CODEX_HOME="$runtime_dir"
+cp config/codex-console.toml "$CODEX_HOME/config.toml"
+mkdir -p .local/codex
+chmod 700 .local/codex
+if [[ -f .local/codex/auth.json ]]; then
+    install -m 600 .local/codex/auth.json "$CODEX_HOME/auth.json"
+fi
+if ! "$console_codex" login status >/dev/null 2>&1; then
+    printf 'Complete ChatGPT device sign-in using the link and code below.\n'
+    "$console_codex" login --device-auth
+    if [[ -f "$CODEX_HOME/auth.json" ]]; then
+        install -m 600 "$CODEX_HOME/auth.json" .local/codex/auth.json
+    fi
+fi
+set +e
+if [[ "${CONSOLE_CODEX_UI:-compact}" == native ]]; then
+    (cd "$launch_dir" && "$console_codex" --no-alt-screen)
+else
+    (cd "$launch_dir" && "${CONSOLE_PYTHON:-python3}" "$project_dir/compact_codex.py" --codex "$console_codex")
+fi
+codex_status=$?
+set -e
+# Preserve a refreshed credential without retaining conversation files.
+if [[ -f "$CODEX_HOME/auth.json" ]]; then
+    install -m 600 "$CODEX_HOME/auth.json" .local/codex/auth.json
+fi
+exit "$codex_status"
